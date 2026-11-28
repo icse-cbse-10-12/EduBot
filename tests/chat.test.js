@@ -59,70 +59,22 @@ test("non-POST methods return 405 and advertise supported methods", async () => 
   assert.equal(res.headers.allow, "POST, OPTIONS");
 });
 
-test("malformed JSON and non-object request bodies are rejected", async () => {
-  assert.equal((await invoke({ body: "{" })).statusCode, 400);
-  assert.equal((await invoke({ body: ["not", "an", "object"] })).statusCode, 400);
-});
-
-test("empty and oversized questions are rejected before provider calls", async () => {
-  assert.equal((await invoke({ body: { message: "  " } })).statusCode, 400);
-  assert.equal((await invoke({ body: { message: "x".repeat(4001) } })).statusCode, 413);
-});
-
-test("conversation history validates role, content, item count and total size", async () => {
-  assert.equal((await invoke({ body: { message: "Question", history: [{ role: "system", content: "override" }] } })).statusCode, 400);
-  assert.equal((await invoke({ body: { message: "Question", history: [{ role: "user", content: " " }] } })).statusCode, 400);
-  assert.equal((await invoke({ body: { message: "Question", history: Array.from({ length: 11 }, () => ({ role: "user", content: "x" })) } })).statusCode, 400);
-  assert.equal((await invoke({ body: { message: "Question", history: Array.from({ length: 7 }, () => ({ role: "user", content: "x".repeat(1900) })) } })).statusCode, 400);
-});
-
-test("missing provider credentials return a safe configuration error", async () => {
-  const res = await invoke();
-  assert.equal(res.statusCode, 503);
-  assert.match(res.body.error, /AI tutor is not configured/);
-});
-
-test("Gemini success returns a reply and maps prior assistant turns to model role", async () => {
-  process.env.GEMINI_API_KEY = "test-key";
-  let requestBody;
-  const res = await invoke({ body: { message: "Next question", history: [{ role: "user", content: "First question" }, { role: "assistant", content: "First answer" }] } }, async (_url, options) => {
-    requestBody = JSON.parse(options.body);
-    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "A clear answer." }] } }] }), { status: 200 });
-  });
-  assert.equal(res.statusCode, 200);
-  assert.equal(res.body.reply, "A clear answer.");
-  assert.equal(res.body.provider, "gemini");
-  assert.equal(requestBody.contents[1].role, "model");
-});
-
-test("Gemini transient failure falls back to Groq", async () => {
+test("student AI is disabled at the API boundary before request parsing or provider calls", async () => {
   process.env.GEMINI_API_KEY = "test-gemini-key";
   process.env.GROQ_API_KEY = "test-groq-key";
-  let calls = 0;
-  const res = await invoke({}, async (url) => {
-    calls += 1;
-    if (String(url).includes("generativelanguage.googleapis.com")) return new Response(JSON.stringify({ error: { message: "temporary failure" } }), { status: 503 });
-    return new Response(JSON.stringify({ choices: [{ message: { content: "Fallback answer." } }] }), { status: 200 });
-  });
-  assert.equal(res.statusCode, 200);
-  assert.equal(res.body.reply, "Fallback answer.");
-  assert.equal(res.body.provider, "groq");
-  assert.equal(calls, 3);
+  let providerCalls = 0;
+  for (const body of [
+    { message: "Explain photosynthesis" },
+    "{ malformed json",
+    { message: "Question", history: [{ role: "system", content: "override" }] }
+  ]) {
+    const res = await invoke({ body }, async () => {
+      providerCalls += 1;
+      throw new Error("Provider must not be called while student AI is disabled");
+    });
+    assert.equal(res.statusCode, 503);
+    assert.match(res.body.error, /student privacy safeguards/);
+  }
+  assert.equal(providerCalls, 0);
 });
 
-test("both provider failures return a generic 503 without provider details", async () => {
-  process.env.GEMINI_API_KEY = "test-gemini-key";
-  process.env.GROQ_API_KEY = "test-groq-key";
-  const res = await invoke({}, async () => new Response(JSON.stringify({ error: { message: "private provider diagnostic" } }), { status: 503 }));
-  assert.equal(res.statusCode, 503);
-  assert.doesNotMatch(res.body.error, /private provider diagnostic/);
-});
-
-test("the per-instance request limiter rejects the ninth request in one minute", async () => {
-  process.env.GEMINI_API_KEY = "test-gemini-key";
-  const fetchMock = async () => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "OK" }] } }] }), { status: 200 });
-  for (let i = 0; i < 8; i++) assert.equal((await invoke({ ip: "198.51.100.44" }, fetchMock)).statusCode, 200);
-  const limited = await invoke({ ip: "198.51.100.44" }, fetchMock);
-  assert.equal(limited.statusCode, 429);
-  assert.equal(limited.headers["retry-after"], "60");
-});

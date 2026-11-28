@@ -7,6 +7,9 @@ const MAX_MESSAGE_CHARS = 4000;
 const MAX_HISTORY_MESSAGES = 10;
 const MAX_HISTORY_CHARS = 2000;
 const MAX_HISTORY_TOTAL_CHARS = 12000;
+// Fail closed until a verifiable parent/guardian-consent and age-assurance flow exists.
+// Do not flip this flag based on a checkbox or self-declared age.
+const STUDENT_AI_ENABLED = false;
 const MAX_RATE_BUCKETS = 5000;
 const RATE_WINDOW_MS = 60_000;
 const RATE_LIMIT = 8;
@@ -67,6 +70,11 @@ module.exports = async function handler(req, res) {
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST, OPTIONS");
     return res.status(405).json({ error: "Use POST to send a message." });
+  }
+  // Block before parsing the body, rate limiting, or contacting any provider.
+  // This is a service-level guard, not just a hidden/disabled browser control.
+  if (!STUDENT_AI_ENABLED) {
+    return res.status(503).json({ error: "EduBot is temporarily unavailable while student privacy safeguards are being implemented." });
   }
   if (isRateLimited(req)) {
     res.setHeader("Retry-After", "60");
